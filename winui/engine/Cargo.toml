@@ -1,0 +1,17 @@
+[package]
+name = "rusty-mirror-engine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+if-addrs = "0.16"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+snow = { version = "0.10.3", default-features = false, features = [
+    "use-chacha20poly1305", "use-curve25519", "use-getrandom", "use-sha2",
+] }
+windows = { version = "0.61.3", features = ["Win32_UI_WindowsAndMessaging"] }
