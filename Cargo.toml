@@ -1,0 +1,34 @@
+[package]
+name = "mirror"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata.rusty]
+app = "Mirror"
+
+[dependencies]
+pulse_ui = { path = "ui" }
+anyhow = "1"
+if-addrs = "0.16"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+snow = { version = "0.10.3", default-features = false, features = [
+    "use-chacha20poly1305", "use-curve25519", "use-getrandom", "use-sha2",
+] }
+windows = { version = "0.61.3", features = [
+    "Foundation", "Graphics_Capture", "Graphics_DirectX_Direct3D11",
+    "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D", "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Imaging", "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole", "Win32_System_Variant", "Win32_System_WinRT_Direct3D11",
+    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+windows-future = "0.2.1"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 2
+strip = true
