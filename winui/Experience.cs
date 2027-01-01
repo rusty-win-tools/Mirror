@@ -11,11 +11,16 @@ namespace RustyPreview;
 public sealed partial class MainWindow
 {
     private sealed record ConnectionReview(ulong Review, string Address, MirrorPicture? Settings);
-    private readonly List<(StackPanel Panel, Button Status, TextBlock Shortcut)> sessionActions = [];
+    private readonly List<(Panel Panel, Button Status, TextBlock Shortcut)> sessionActions = [];
     private readonly ContentControl shareForm = Form();
     private readonly ContentControl receiveForm = Form();
     private readonly TextBlock sourceName = Body("No source selected");
-    private readonly TextBlock pictureNote = Body("Pick a source to see its transmission size.");
+    private readonly Button clearSource = new() { Content = "Clear", Visibility = Visibility.Collapsed };
+    private readonly StackPanel sourceStats = Column();
+    private readonly TextBlock inputSize = RustyUi.Cell("", true);
+    private readonly TextBlock outputSize = RustyUi.Cell("", true);
+    private readonly TextBlock pictureNote = Hint("");
+    private readonly TextBlock defaultsNote = Hint("");
     private readonly TextBox endpoint = new()
     {
         Header = "Receiver’s invitation", PlaceholderText = "IPv4 address:port", MaxLength = 32,
@@ -33,7 +38,11 @@ public sealed partial class MainWindow
     };
     private readonly CheckBox cursor = new() { Content = "Include cursor", IsChecked = true };
     private readonly ComboBox addresses = new() { Header = "Private IPv4 address", HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly ComboBox viewerMode = new() { Header = "Picture size", ItemsSource = new[] { "Fit", "Fill", "1:1" }, SelectedIndex = 0 };
+    private readonly ComboBox viewerMode = new()
+    {
+        Header = "Picture size", ItemsSource = new[] { "Fit", "Fill", "1:1" }, SelectedIndex = 0,
+        HorizontalAlignment = HorizontalAlignment.Stretch
+    };
     private readonly TextBlock adapterNote = Body("Select a private address on the network shared with the sender.");
     private GraphicsCaptureItem? source;
     private MirrorPicture savedPicture = new("Balanced", 15, true);
@@ -44,6 +53,14 @@ public sealed partial class MainWindow
 
     private static ContentControl Form() => new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private static TextBlock Body(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
+    private static TextBlock Hint(string text)
+    {
+        var hint = Caption(text);
+        hint.TextWrapping = TextWrapping.Wrap;
+        hint.TextTrimming = TextTrimming.None;
+        return hint;
+    }
+
     private static StackPanel Column(params UIElement[] items)
     {
         var panel = new StackPanel { Spacing = 10 };
@@ -51,17 +68,21 @@ public sealed partial class MainWindow
         return panel;
     }
 
-    private static StackPanel Bar(params UIElement[] items)
+    private static StackPanel Reading(string label, TextBlock value)
     {
-        var panel = Column(items);
-        panel.Orientation = Orientation.Horizontal;
-        return panel;
+        var title = RustyUi.Cell(label, true, true);
+        AutomationProperties.SetLabeledBy(value, title);
+        return new StackPanel { Spacing = 2, Children = { title, value } };
     }
+
+    private static Grid ShortcutRow(string action, string keys) =>
+        RustyUi.Cells((Body(action), 1.8), (RustyUi.Cell(keys, true), 1));
 
     private static ScrollViewer Page(params UIElement[] items)
     {
         var content = Column(items);
-        content.Padding = new Thickness(0, 0, 12, 18);
+        content.Spacing = 12;
+        content.Padding = new Thickness(0, 0, 8, 12);
         return new ScrollViewer { Content = content };
     }
 
@@ -71,12 +92,12 @@ public sealed partial class MainWindow
         return Task.CompletedTask;
     });
 
-    private StackPanel SessionActions()
+    private Panel SessionActions()
     {
         var status = Jump("Session", 2);
         var hint = Caption("");
         hint.VerticalAlignment = VerticalAlignment.Center;
-        var actions = Bar(hint, status, ActionButton("Stop", StopAsync, true));
+        var actions = RustyUi.Toolbar(hint, status, ActionButton("Stop", StopAsync, true));
         actions.Visibility = Visibility.Collapsed;
         sessionActions.Add((actions, status, hint));
         return actions;
@@ -100,9 +121,14 @@ public sealed partial class MainWindow
             async () => await GuardAsync(StopAsync));
         AddAccelerator(VirtualKey.F11, VirtualKeyModifiers.None, () => SetFullscreen(!fullscreen));
         AddAccelerator(VirtualKey.Escape, VirtualKeyModifiers.None, () => SetFullscreen(false));
-        quality.SelectionChanged += (_, _) => ShowPictureSize();
+        quality.SelectionChanged += (_, _) => { ShowPictureSize(); UpdateDefaultsNote(); };
+        fps.ValueChanged += (_, _) => UpdateDefaultsNote();
+        cursor.Checked += (_, _) => UpdateDefaultsNote();
+        cursor.Unchecked += (_, _) => UpdateDefaultsNote();
         viewerMode.SelectionChanged += (_, _) => scale.SelectedIndex = viewerMode.SelectedIndex;
         sourceName.IsTextSelectionEnabled = true;
+        clearSource.Click += (_, _) => Select(null);
+        AutomationProperties.SetName(clearSource, "Clear the selected window or display");
         AddPage("Share", "\uE72D", BuildShare(), LoadDefaultsAsync, SessionActions());
         AddPage("Receive", "\uE896", BuildReceive(), RefreshAddressesAsync, SessionActions());
         AddPage("Session", "\uE714", BuildSession(), commands: SessionActions());
@@ -116,44 +142,63 @@ public sealed partial class MainWindow
     {
         shareForm.IsEnabled = !running && !choosing && !saving && !loading && !reviewing;
         receiveForm.IsEnabled = !running && !refreshing && !reviewing;
+        UpdateDefaultsNote();
     }
+
+    private void UpdateDefaultsNote() => defaultsNote.Text = loading ? "Loading picture defaults…"
+        : defaultsFailed ? "Couldn’t read your saved picture defaults. Reload to try again."
+        : PictureEdited ? "Unsaved changes. Save defaults to reuse these picture choices next time."
+        : "Only picture settings are saved. The source, invitation and frames aren’t stored.";
+
+    private static Border VerificationGuide(bool sender) => Card(Column(
+        Heading("Before you approve"),
+        Body("Compare all six code groups in person or on a separate trusted call. Decline if anything differs or the connection is unexpected."),
+        RustyUi.Inset(Hint(sender
+            ? "Capture starts only after both people approve. The viewer can record the picture. Minimizing Mirror on this PC ends sharing."
+            : "The invitation accepts one connection and expires after two minutes. Give the full address and port only to the sender you expect."))));
 
     private ScrollViewer BuildShare()
     {
-        shareForm.Content = Column(
-            Card(Column(Heading("1   Choose what to share"), sourceName,
-                Bar(ActionButton("Choose window or display…", PickAsync, true), ActionButton("Clear", () =>
-                {
-                    Select(null);
-                    return Task.CompletedTask;
-                })),
-                Body("Choose a window when possible. A display can include private notifications and other apps. Selecting a source does not start capture."))),
-            Card(Column(Heading("2   Set the picture"), quality, pictureNote, fps,
-                Bar(cursor, ActionButton("Save defaults", SaveDefaultsAsync), ActionButton("Reload defaults", async () =>
-                {
-                    if (PictureEdited && !await ConfirmAsync("Reload saved choices?",
-                        "Discard the current picture changes. The source and invitation stay selected.", "Reload")) return;
-                    defaultsLoaded = false;
-                    await LoadDefaultsAsync();
-                })),
-                Body("5–30 fps. Smaller sources aren’t enlarged. Only these picture choices are saved, never the source, invitation or frames."))),
-            Card(Column(Heading("3   Connect to a receiver"), endpoint,
-                Body("Use Receive on the other PC. Check all six code groups on both screens before approving. No audio, keyboard, remote control or file transfer. Minimizing the sender stops sharing."),
-                ActionButton("Connect to compare codes", ConnectAsync, true))));
+        sourceStats.Children.Add(RustyUi.Cells((Reading("Source pixels", inputSize), 1), (Reading("Sent pixels", outputSize), 1)));
+        sourceStats.Children.Add(pictureNote);
+        ShowPictureSize();
+        var picker = Card(Column(Heading("1   Choose a source"),
+            RustyUi.Toolbar(ActionButton("Choose window or display…", PickAsync, true), clearSource),
+            RustyUi.Inset(Column(sourceName, sourceStats)),
+            Hint("Selecting a source doesn’t start capture. Prefer a window: a display can include notifications and other apps.")));
+        var reload = ActionButton("Reload defaults", async () =>
+        {
+            if (PictureEdited && !await ConfirmAsync("Reload saved choices?",
+                "Discard the current picture changes. The source and invitation stay selected.", "Reload")) return;
+            defaultsLoaded = false;
+            await LoadDefaultsAsync();
+        });
+        var picture = Card(Column(Heading("2   Set the picture"), RustyUi.Pair(quality, fps, 387, 1.19),
+            Hint("5–30 fps. Lower the preset or frame rate on slow connections. Smaller sources aren’t enlarged."),
+            cursor, RustyUi.Toolbar(ActionButton("Save defaults", SaveDefaultsAsync), reload), defaultsNote));
+        var receiver = Card(Column(Heading("3   Connect to a receiver"),
+            Body("On the other PC, open Receive and create an invitation on the same trusted network."),
+            endpoint, ActionButton("Connect to compare codes", ConnectAsync, true),
+            Hint("One-way video only. No audio, remote control or file transfer.")));
+        shareForm.Content = RustyUi.Pair(Column(picker, picture), Column(receiver, VerificationGuide(true)), 748, 1.2);
         return Page(shareForm);
     }
 
     private ScrollViewer BuildReceive()
     {
-        receiveForm.Content = Column(
-            Card(Column(Heading("Invite one sender"), Body("Only on a trusted local network. Refresh reads your adapter addresses; it doesn’t look for other devices."),
-                addresses, adapterNote, Bar(ActionButton("Refresh", RefreshAddressesAsync),
-                    ActionButton("Create invitation", InviteAsync, true)))),
-            Card(Column(Heading("Viewer"), viewerMode,
-                Body("Fit shows the entire picture. Fill crops the edges. 1:1 centers actual pixels. Double-click or press F11 for full screen and Esc to return."))),
-            Card(Column(Heading("Verify the person, not just the address"),
-                Body("Give the sender the full invitation privately. It expires after two minutes or one connection. Windows may ask for firewall permission; allow only trusted networks if permitted."),
-                Body("Compare every group in person or on a separate trusted call. Decline unexpected connections or different codes. Viewing begins only after you both approve."))));
+        var invite = ActionButton("Create invitation", InviteAsync, true);
+        invite.IsEnabled = false;
+        addresses.SelectionChanged += (_, _) => invite.IsEnabled = addresses.SelectedItem is string;
+        var network = Card(Column(Heading("Invite one sender"), addresses, adapterNote,
+            RustyUi.Toolbar(invite, ActionButton("Refresh", RefreshAddressesAsync)),
+            Hint("Refresh reads local adapters, not nearby devices. If Windows asks for firewall permission, allow only trusted networks if permitted.")));
+        var viewing = Card(Column(Heading("Viewer"), viewerMode,
+            Body("Fit shows the entire picture. Fill crops its edges. 1:1 centers the actual pixels."),
+            RustyUi.Inset(Column(ShortcutRow("Toggle full screen", "F11"), ShortcutRow("Exit full screen", "Esc"),
+                ShortcutRow("Stop in Mirror", "Ctrl+Alt+X"))),
+            Hint("Double-click the picture to toggle full screen. Viewing begins only after you both approve.")));
+        viewing.VerticalAlignment = VerticalAlignment.Top;
+        receiveForm.Content = RustyUi.Pair(Column(network, VerificationGuide(false)), viewing, 715, 1.22);
         return Page(receiveForm);
     }
 
@@ -163,15 +208,17 @@ public sealed partial class MainWindow
         {
             if (!await Launcher.LaunchUriAsync(new Uri(uri))) Notify("Windows couldn’t open that control. Try the shortcut or Settings.");
         }, primary);
-        return Page(
-            Card(Column(Heading("Cast using Windows"),
-                Body("Open Cast or press Win+K. Choose a compatible Miracast display and approve there. Use Win+P for Duplicate or Extend."),
-                Bar(Open("Open Cast", "ms-settings-connectabledevices:devicediscovery", true), Open("Display settings", "ms-settings:display")))),
-            Card(Column(Heading("Project to this PC"),
-                Body("Check Projecting to this PC and the optional Wireless Display app. Require approval every time. Support depends on Wi-Fi, drivers and hardware."),
-                Open("Projection settings", "ms-settings:project"))),
-            Card(Column(Heading("Separate from Mirror"),
-                Body("Windows manages these connections. Mirror’s pairing code, encryption and Stop button don’t apply. Use Win+K again to disconnect."))));
+        var cast = Card(Column(Heading("Cast using Windows"),
+            Body("Choose a compatible Miracast display and approve the connection on that display."),
+            RustyUi.Toolbar(Open("Open Cast", "ms-settings-connectabledevices:devicediscovery", true),
+                Open("Display settings", "ms-settings:display")),
+            RustyUi.Inset(Column(ShortcutRow("Connect or disconnect", "Win+K"), ShortcutRow("Duplicate or extend", "Win+P")))));
+        var project = Card(Column(Heading("Project to this PC"),
+            Body("Check Projecting to this PC and the optional Wireless Display app. Require approval every time."),
+            Open("Projection settings", "ms-settings:project"),
+            Hint("Support depends on Wi-Fi, drivers and display hardware.")));
+        return Page(RustyUi.Pair(cast, project, 700),
+            RustyUi.Inset(Body("Windows manages these connections. Mirror’s pairing code, encryption and Stop button don’t apply. Use Win+K to disconnect.")));
     }
 
     private async Task LoadDefaultsAsync()
@@ -212,7 +259,7 @@ public sealed partial class MainWindow
     private async Task SaveDefaultsAsync()
     {
         if (defaultsFailed && !await ConfirmAsync("Replace unreadable picture defaults?",
-            "This replaces this preview’s existing picture preferences. Cancel to repair them instead.", "Replace defaults")) return;
+            "This replaces Mirror’s existing picture preferences. Cancel to repair them instead.", "Replace defaults")) return;
         saving = true;
         UpdateForms();
         try
@@ -240,7 +287,7 @@ public sealed partial class MainWindow
             addresses.ItemsSource = available;
             addresses.SelectedIndex = available.Length == 0 ? -1 : Math.Max(0, Array.IndexOf(available, previous));
             adapterNote.Text = available.Length == 0 ? "No private address available. Join a trusted local network, then refresh."
-                : "Select the network shared with the other PC. No invitation is open yet.";
+                : "Choose the address on the trusted network shared with the other PC. No invitation is open yet.";
         }
         catch
         {
@@ -273,25 +320,25 @@ public sealed partial class MainWindow
         if (source != null) source.Closed -= SourceClosed;
         source = selection;
         if (source != null) source.Closed += SourceClosed;
-        sourceName.Text = source == null ? "No source selected" : $"{source.DisplayName}   ·   {source.Size.Width} × {source.Size.Height}";
+        sourceName.Text = source?.DisplayName ?? "No source selected";
         ShowPictureSize();
     }
 
     private void ShowPictureSize()
     {
-        if (source == null)
-        {
-            pictureNote.Text = "Choose a source to see its transmission size. Portrait sources use rotated bounds.";
-            return;
-        }
+        clearSource.Visibility = sourceStats.Visibility = ShowIf(source != null);
+        if (source == null) return;
         var size = source.Size;
+        inputSize.Text = $"{size.Width} × {size.Height}";
         if (!MirrorCapture.Allowed(size))
         {
+            outputSize.Text = "—";
             pictureNote.Text = "Restore or resize this source before sharing.";
             return;
         }
         var output = MirrorPicture.Canvas(Preset, size);
-        pictureNote.Text = $"Current output: {output.Width} × {output.Height} pixels. Resizing the source adjusts this automatically.";
+        outputSize.Text = $"{output.Width} × {output.Height}";
+        pictureNote.Text = "Transmission follows source resizing. Portrait sources use rotated bounds.";
     }
 
     private void SourceClosed(GraphicsCaptureItem item, object args) => DispatcherQueue.TryEnqueue(async () =>
