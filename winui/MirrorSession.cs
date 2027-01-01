@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
@@ -15,20 +16,24 @@ public sealed partial class MainWindow
     private readonly Grid sessionPage = new();
     private readonly StackPanel pending = Column();
     private readonly StackPanel idle = Column();
+    private readonly StackPanel challenge = Column();
     private readonly TextBlock phase = Heading("");
     private readonly TextBlock guidance = Body("");
     private readonly TextBlock peer = Body("");
-    private readonly TextBlock expires = Body("");
+    private readonly TextBlock localRole = Heading("");
+    private readonly TextBlock localDetail = Body("");
+    private readonly TextBlock expires = RustyUi.Cell("", true);
     private readonly TextBlock shortcutHint = Body("");
     private readonly TextBlock lastSession = Body("");
     private readonly StackPanel summary = Column();
+    private readonly StackPanel lastTotals = Column();
     private readonly ProgressBar countdown = new() { Maximum = 120, Visibility = Visibility.Collapsed };
     private readonly TextBlock code = new()
     {
-        FontFamily = new FontFamily("Consolas"), FontSize = 26, TextWrapping = TextWrapping.Wrap,
-        IsTextSelectionEnabled = true
+        FontFamily = new FontFamily("Consolas"), FontSize = 22, TextWrapping = TextWrapping.Wrap,
+        IsTextSelectionEnabled = true, TextAlignment = TextAlignment.Center, FlowDirection = FlowDirection.LeftToRight
     };
-    private readonly StackPanel approval = Bar();
+    private readonly ContentControl approval = Form();
     private readonly ProgressRing busy = new() { Width = 22, Height = 22 };
     private StopShortcut? shortcut;
     private LinkState? connection;
@@ -39,23 +44,33 @@ public sealed partial class MainWindow
 
     private Grid BuildSession()
     {
-        idle.Children.Add(Card(Column(Heading("No active session"),
-            Body("Choose a window to share or create a private invitation on the viewing PC."),
-            Bar(Jump("Share", 0), Jump("Receive", 1)))));
+        idle.Children.Add(RustyUi.Empty("\uE714", "No active session",
+            "Choose a window to share or create a private invitation on the viewing PC."));
+        idle.Children.Add(RustyUi.Toolbar(Jump("Share", 0), Jump("Receive", 1)));
         summary.Visibility = Visibility.Collapsed;
-        summary.Children.Add(Card(Column(Heading("Last session in this window"), lastSession,
-            Body("This summary has no address, pairing code, source name or pictures. It is not saved."),
+        summary.Children.Add(Card(Column(Heading("Last session in this window"), lastSession, lastTotals,
+            Hint("This summary has no address, pairing code, source name or pictures. It is not saved."),
             ActionButton("Dismiss summary", () =>
             {
                 lastSession.Text = "";
+                lastTotals.Children.Clear();
                 summary.Visibility = Visibility.Collapsed;
                 return Task.CompletedTask;
             }))));
         idle.Children.Add(summary);
         pending.Visibility = Visibility.Collapsed;
-        pending.Children.Add(Card(Column(Bar(busy, phase), peer, code, guidance, expires, countdown, approval)));
-        pending.Children.Add(Card(Column(Heading("End the connection"), shortcutHint,
-            ActionButton("Decline or stop", StopAsync))));
+        AutomationProperties.SetLabeledBy(code, phase);
+        challenge.Children.Add(peer);
+        challenge.Children.Add(RustyUi.Inset(code));
+        challenge.Children.Add(RustyUi.Cells((Hint("Time remaining"), 1.4), (expires, 1)));
+        challenge.Children.Add(countdown);
+        var compare = Card(Column(RustyUi.Toolbar(busy, phase), challenge, guidance,
+            RustyUi.Toolbar(approval, ActionButton("Decline or stop", StopAsync))));
+        var details = Card(Column(localRole, localDetail,
+            Hint("Capture starts only after both approvals. Windows shows the capture indicator on the sender. Either person can stop."),
+            RustyUi.Inset(shortcutHint)));
+        details.VerticalAlignment = VerticalAlignment.Top;
+        pending.Children.Add(RustyUi.Pair(compare, details, 765, 1.48));
         BuildVideo();
         sessionPage.Children.Add(Page(idle, pending));
         sessionPage.Children.Add(video);
@@ -64,7 +79,7 @@ public sealed partial class MainWindow
 
     private void Status(string text)
     {
-        Title = running ? $"{text} · Rusty Mirror Preview" : "Rusty Mirror Preview";
+        Title = running ? $"{text} · Rusty Mirror" : "Rusty Mirror";
         foreach (var (panel, status, hint) in sessionActions)
         {
             panel.Visibility = ShowIf(running);
@@ -79,12 +94,11 @@ public sealed partial class MainWindow
     private void Waiting()
     {
         Status("Connecting");
-        idle.Visibility = video.Visibility = code.Visibility = approval.Visibility = Visibility.Collapsed;
-        countdown.Visibility = Visibility.Collapsed;
+        idle.Visibility = video.Visibility = challenge.Visibility = approval.Visibility = Visibility.Collapsed;
         pending.Visibility = Visibility.Visible;
         phase.Text = sending ? "Connecting to the invitation…" : "Creating an invitation…";
         peer.Text = expires.Text = "";
-        guidance.Text = "No picture is captured or sent during pairing.";
+        guidance.Text = "Keep Mirror open while the connection is prepared.";
         busy.IsActive = true;
         busy.Visibility = Visibility.Visible;
     }
@@ -102,19 +116,17 @@ public sealed partial class MainWindow
         busy.IsActive = listening || state.Approved;
         busy.Visibility = ShowIf(busy.IsActive);
         phase.Text = listening ? "Waiting for a sender" : state.Approved ? "Waiting for the other person" : "Compare all six groups";
-        peer.Text = listening ? "Enter this invitation on the sender’s Share page:" :
-            $"Connected to {state.Peer}" + (sending
-                ? $"\nSelected source: {source?.DisplayName}\n{options?.Quality} · {options?.Fps} fps limit · cursor {(options?.Cursor == true ? "included" : "hidden")}"
-                : "\nOne-way picture only. No remote control or audio.");
-        code.Text = listening ? state.Peer : state.Code;
-        code.Visibility = Visibility.Visible;
+        peer.Text = listening ? "Enter this invitation on the sender’s Share page:" : $"Connected to {state.Peer}";
+        string value = listening ? state.Peer : state.Code;
+        if (code.Text != value) code.Text = value;
+        challenge.Visibility = Visibility.Visible;
         guidance.Text = listening
             ? "Give this address only to the person you expect. The invitation accepts one connection."
-            : "Compare every group in person or on a separate trusted call. Verify the person and the source. Decline if any group differs or the connection is unexpected. Windows shows the capture indicator while sharing; either person can stop.";
-        expires.Text = $"{Math.Max(0, state.Remaining ?? 0)} seconds remaining   ·   No capture before both approvals";
+            : "Compare every group in person or on a separate trusted call. Verify the person and the source. Decline if any group differs or the connection is unexpected.";
+        expires.Text = state.Remaining is long time ? $"{Math.Max(0, time)} seconds" : "—";
         countdown.Value = Math.Clamp(state.Remaining ?? 0, 0, 120);
-        countdown.Visibility = Visibility.Visible;
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(countdown, expires.Text);
+        countdown.Visibility = ShowIf(state.Remaining.HasValue);
+        AutomationProperties.SetName(countdown, $"Time remaining: {expires.Text}");
         approval.Visibility = ShowIf(!listening && !state.Approved && state.Remaining > 0);
     }
 
@@ -133,8 +145,11 @@ public sealed partial class MainWindow
         GoTo(2);
         try
         {
-            approval.Children.Clear();
-            approval.Children.Add(ActionButton(sending ? "Codes match · Start sharing" : "Codes match · Accept screen", ApproveAsync, true));
+            localRole.Text = sending ? "Selected source" : "Viewing on this PC";
+            localDetail.Text = sending
+                ? $"{source?.DisplayName}\n{options?.Quality} · {options?.Fps} fps limit · cursor {(options?.Cursor == true ? "included" : "hidden")}"
+                : "One-way picture only. No remote control or audio.";
+            approval.Content = ActionButton(sending ? "Codes match · Start sharing" : "Codes match · Accept screen", ApproveAsync, true);
             shortcut = StopShortcut.TryInstall(Hwnd, () => DispatcherQueue.TryEnqueue(async () => await GuardAsync(StopAsync)));
             shortcutHint.Text = shortcut != null ? "Press Ctrl+Alt+X anywhere to stop." : "Focus Mirror and press Ctrl+Alt+X to stop.";
             await RenderAsync(await CallAsync(request), token);
@@ -261,10 +276,14 @@ public sealed partial class MainWindow
             shortcut = null;
             if (connection is { } ended)
             {
+                lastTotals.Children.Clear();
                 lastSession.Text = ended.Stage == "Live"
-                    ? $"{(ended.Sending ? "Sharing" : "Viewing")} ended at {DateTime.Now:T}. " +
-                      $"{Elapsed(ended)}   ·   {ended.Frames:N0} frames   ·   {PictureBytes(ended.Bytes)} of picture data."
+                    ? $"{(ended.Sending ? "Sharing" : "Viewing")} ended at {DateTime.Now:T}."
                     : "Pairing ended before any picture was shared.";
+                lastTotals.Visibility = ShowIf(ended.Stage == "Live");
+                if (ended.Stage == "Live")
+                    lastTotals.Children.Add(RustyUi.Inset(Totals(RustyUi.Cell($"{ended.Frames:N0}", true),
+                        RustyUi.Cell(PictureBytes(ended.Bytes), true), RustyUi.Cell(Elapsed(ended), true))));
                 summary.Visibility = Visibility.Visible;
             }
             if (sending && connection != null)
@@ -277,7 +296,8 @@ public sealed partial class MainWindow
             running = sending = accepted = busy.IsActive = false;
             pending.Visibility = video.Visibility = Visibility.Collapsed;
             idle.Visibility = Visibility.Visible;
-            peer.Text = code.Text = liveTitle.Text = stats.Text = "";
+            peer.Text = code.Text = localDetail.Text = liveTitle.Text = "";
+            ToolTipService.SetToolTip(liveTitle, null);
             Status("");
             UpdateForms();
         }
